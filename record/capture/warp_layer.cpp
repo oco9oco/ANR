@@ -212,7 +212,10 @@ Fn VKAPI_CALL physProc(VkInstance i,const char* n){
     std::lock_guard lock(gate);auto p=instances.at(key(i)).phys;return p?p(i,n):nullptr;
 }
 }
-extern "C" __declspec(dllexport) VkResult VKAPI_CALL vkNegotiateLoaderLayerInterfaceVersion(VkNegotiateLayerInterface* p){
+#ifdef _MSC_VER
+#pragma comment(linker, "/EXPORT:vkNegotiateLoaderLayerInterfaceVersion")
+#endif
+extern "C" VKAPI_ATTR VkResult VKAPI_CALL vkNegotiateLoaderLayerInterfaceVersion(VkNegotiateLayerInterface* p){
     if(!p||p->loaderLayerInterfaceVersion<2)return VK_ERROR_INITIALIZATION_FAILED;
     p->loaderLayerInterfaceVersion=2;p->pfnGetInstanceProcAddr=gipa;p->pfnGetDeviceProcAddr=gdpa;
     p->pfnGetPhysicalDeviceProcAddr=physProc;return VK_SUCCESS;
