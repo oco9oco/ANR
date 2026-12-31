@@ -6,7 +6,15 @@ int main(){
         Config conf;conf.hfov=120;conf.counts360=3200;
         Stabilizer st; History stream;
         constexpr unsigned w=1920,hgt=1080;
-        static_assert(sizeof(Push)==20);
+        static_assert(sizeof(Push)==24);
+        assert(conf.protectedPx==500);
+        for(float radius:{500.f,475.f,525.f,0.f,5000.f}){
+            conf.protectedPx=radius;
+            auto sample=Stabilizer{}.read(stream,1000000,conf,1600,900,true);
+            assert(sample.p.protectedPx==std::min(4096.f,radius));
+        }
+        conf.protectedPx=500;
+        puts("PASS radius defaults, adjustment, clamping and output pixel units");
         Time t=1000000;
         float last=0;
         for(int i=0;i<100;i++){

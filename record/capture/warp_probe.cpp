@@ -18,7 +18,9 @@ int main(int argc,char**){
     }
     auto inst=GetModuleHandleW(nullptr);
     HWND w=CreateWindowW(L"STATIC",L"Scope Probe   /   Move your mouse, F8 to toggle, Esc to quit",
-        WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_VISIBLE,20,20,900,560,nullptr,nullptr,inst,nullptr);
+        WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_VISIBLE,20,20,
+        std::min(1440,GetSystemMetrics(SM_CXSCREEN)-40),
+        std::min(800,GetSystemMetrics(SM_CYSCREEN)-100),nullptr,nullptr,inst,nullptr);
     if(!w)return 4;
     SetForegroundWindow(w);
     printf("probe foreground=%d\n",GetForegroundWindow()==w);
@@ -99,6 +101,7 @@ int main(int argc,char**){
         sub.pWaitSemaphores=&acq;sub.pWaitDstStageMask=&stage;sub.pCommandBuffers=&cb;sub.pSignalSemaphores=&done;
         CHECK(vkQueueSubmit(q,1,&sub,VK_NULL_HANDLE));
         if(test&&l.take(100)){
+            l.b->config.protectedPx=f<22?500.f:175.f;
             l.b->config.enabled=f>=12;l.b->heartbeat=now();l.b->mouse.add({now(),32,10});l.drop();
         }
         VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};pi.waitSemaphoreCount=pi.swapchainCount=1;
@@ -107,12 +110,18 @@ int main(int argc,char**){
     }
     int result=0;
     if(test){
-        unsigned on=0,off=0,moved=0;
+        unsigned on=0,off=0,moved=0,core=0,adjusted=0;
         for(unsigned k=0;k<l.b->head&&k<N;k++){
-            auto& r=l.b->log[k];if(r.applied){on++;if(r.input.p.yaw>0)moved++;}else off++;
+            auto& r=l.b->log[k];
+            if(r.applied){
+                on++;if(r.input.p.yaw>0)moved++;
+                if(r.input.p.protectedPx==500.f)core++;
+                if(r.input.p.protectedPx==175.f)adjusted++;
+            }else off++;
         }
         printf("Probe: status=%u, OFF=%u ON=%u rotated=%u\n",l.b->status,off,on,moved);
-        if(!on||!off||!moved)result=9;
+        printf("Probe: radius500=%u adjusted175=%u\n",core,adjusted);
+        if(!on||!off||!moved||!core||!adjusted)result=9;
     }
     vkDeviceWaitIdle(d);vkDestroySemaphore(d,acq,nullptr);vkDestroySemaphore(d,done,nullptr);
     vkDestroyCommandPool(d,pool,nullptr);vkDestroyBuffer(d,buf,nullptr);vkFreeMemory(d,allocation,nullptr);

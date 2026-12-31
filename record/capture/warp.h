@@ -15,10 +15,10 @@ using Time=int64_t;
 constexpr int M=1024,N=512;
 struct Mouse{Time t;int x,y;};
 struct Config{
-    float hfov=105,counts360=12000,windowMs=5,limitDeg=1.5f,maxPixels=3.f;
+    float hfov=105,counts360=12000,windowMs=5,limitDeg=1.5f,maxPixels=3.f,protectedPx=500.f;
     int enabled=0,invert=0,epoch=0;
 };
-struct Push{float tx,ty,yaw,pitch,cap=3.f;};
+struct Push{float tx,ty,yaw,pitch,cap=3.f,protectedPx=500.f;};
 struct Result{
     Time t,oldInput,newInput;
     int dx,dy;
@@ -59,6 +59,7 @@ struct Stabilizer {
     void apply(Result& r,const Config& cfg,unsigned width,bool on){
         auto& p=r.p;
         p.cap=std::clamp(cfg.maxPixels,1.f,8.f);
+        p.protectedPx=std::clamp(cfg.protectedPx,0.f,4096.f);
         if(!on){*this={};p.yaw=p.pitch=0;return;}
         bool reset=epoch!=cfg.epoch||!last||r.t<=last||r.t-last>50000;
         float dt=reset?16.f:float(r.t-last)*.001f;
@@ -153,7 +154,7 @@ inline Time now(){LARGE_INTEGER t;QueryPerformanceCounter(&t);return us(t.QuadPa
 struct Link{
     HANDLE mutex{},mem{};Bus* b{};
     bool open(bool owner){
-        constexpr auto key=L"Local\\Scope02.Warp.5",lock=L"Local\\Scope02.Lock.5";
+        constexpr auto key=L"Local\\Scope02.Warp.6",lock=L"Local\\Scope02.Lock.6";
         mutex=owner?CreateMutexW(nullptr,FALSE,lock):OpenMutexW(SYNCHRONIZE|MUTEX_MODIFY_STATE,FALSE,lock);
         mem=owner?CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,sizeof(Bus),key):
                   OpenFileMappingW(FILE_MAP_ALL_ACCESS,FALSE,key);
