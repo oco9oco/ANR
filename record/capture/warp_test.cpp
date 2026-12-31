@@ -2,6 +2,35 @@
 #include <cassert>
 using namespace warp;
 int main(){
+    {
+        Config conf;conf.hfov=120;conf.counts360=3200;
+        Stabilizer st; History stream;
+        constexpr unsigned w=1920,hgt=1080;
+        static_assert(sizeof(Push)==20);
+        Time t=1000000;
+        float last=0;
+        for(int i=0;i<100;i++){
+            t+=16000;
+            // An 8 ms mouse packet cadence can leave a 5 ms window empty.
+            stream.add({t-14000,16,0});stream.add({t-6000,16,0});
+            auto f=st.read(stream,t,conf,w,hgt,true);
+            assert(f.rawX==0&&f.dx==32);
+            float focal=w/(2*f.p.tx);
+            assert(f.p.yaw>0&&f.p.yaw*focal<=conf.maxPixels);
+            assert(std::abs(f.p.yaw-last)*focal<=1.153f);
+            last=f.p.yaw;
+        }
+        for(int i=0;i<12;i++){
+            t+=16000;
+            auto f=st.read(stream,t,conf,w,hgt,true);
+            assert(f.p.yaw<=last&&f.p.yaw>=0);last=f.p.yaw;
+        }
+        assert(last==0);
+        stream.add({t+15000,1000,500});
+        auto off=st.read(stream,t+16000,conf,w,hgt,false);
+        assert(!off.p.yaw&&!off.p.pitch);
+        puts("PASS sparse packets, pixel limits, stop decay and disable reset");
+    }
     QueueInfo q;
     assert(chooseQueue(q,true,true,0)==UnknownQueue);
     q.family=2;q.flags=6;

@@ -15,14 +15,16 @@ using Time=int64_t;
 constexpr int M=1024,N=512;
 struct Mouse{Time t;int x,y;};
 struct Config{
-    float hfov=105,counts360=12000,windowMs=5,limitDeg=1.5f;
+    float hfov=105,counts360=12000,windowMs=5,limitDeg=1.5f,maxPixels=3.f;
     int enabled=0,invert=0,epoch=0;
 };
-struct Push{float tx,ty,yaw,pitch;};
+struct Push{float tx,ty,yaw,pitch,cap=3.f;};
 struct Result{
     Time t,oldInput,newInput;
     int dx,dy;
     Push p;
+    int rawX=0,rawY=0;
+    float spanMs=0;
 };
 struct History{
     Mouse m[M]{};
@@ -45,6 +47,55 @@ struct History{
         float tx=std::tan(std::clamp(c.hfov,40.f,155.f)*rad*.5f);
         r.p={tx,tx/aspect,std::clamp(k*r.dx,-limit,limit),
              std::clamp(k*r.dy*(c.invert?-1:1),-limit,limit)};
+        return r;
+    }
+};
+// One filter per swapchain. Average over the full frame period (at least
+// 16 ms), and use windowMs only as a projection horizon. No queue delay.
+struct Stabilizer {
+    Time last=0;
+    int epoch=-1;
+    float x=0,y=0;
+    void apply(Result& r,const Config& cfg,unsigned width,bool on){
+        auto& p=r.p;
+        p.cap=std::clamp(cfg.maxPixels,1.f,8.f);
+        if(!on){*this={};p.yaw=p.pitch=0;return;}
+        bool reset=epoch!=cfg.epoch||!last||r.t<=last||r.t-last>50000;
+        float dt=reset?16.f:float(r.t-last)*.001f;
+        if(reset)x=y=0;
+        last=r.t;epoch=cfg.epoch;
+        // Limit target angular displacement even before shader saturation.
+        float focal=width/(2.f*p.tx);
+        float limit=std::min(p.cap/focal,.01745329252f*std::clamp(cfg.limitDeg,.1f,4.f));
+        float mag=std::sqrt(p.yaw*p.yaw+p.pitch*p.pitch);
+        float gain=limit/std::sqrt(limit*limit+mag*mag);
+        float k=1.f-std::exp(-dt/15.f);
+        float dx=(p.yaw*gain-x)*k,dy=(p.pitch*gain-y)*k;
+        // Slew limit at the optical axis. Smooth reversals and isolated gaps.
+        float step=std::min(1.f,dt*.024f)*limit;
+        float f=std::min(1.f,step/std::max(1.e-9f,std::sqrt(dx*dx+dy*dy)));
+        x+=dx*f;y+=dy*f;
+        if(std::abs(x)*focal<.015f)x=0;
+        if(std::abs(y)*focal<.015f)y=0;
+        p.yaw=x;p.pitch=y;
+    }
+    Result read(const History& h,Time t,Config cfg,unsigned width,unsigned height,bool on){
+        auto r=h.read(t,cfg,float(width)/height);
+        auto span=std::clamp<Time>(last&&epoch==cfg.epoch?t-last:16667,16000,32000);
+        r.spanMs=float(span)*.001f;
+        r.rawX=r.dx;r.rawY=r.dy;
+        r.dx=r.dy=0;
+        for(unsigned i=0;i<std::min(h.n,unsigned(M));i++){
+            auto a=h.m[(h.n-1-i)%M];
+            if(a.t>t)continue;
+            if(a.t<=t-span)break;
+            r.dx+=std::clamp(a.x,-32768,32768);
+            r.dy+=std::clamp(a.y,-32768,32768);
+        }
+        float scale=6.283185307f/std::clamp(cfg.counts360,500.f,200000.f)
+            *std::clamp(cfg.windowMs,1.f,24.f)/r.spanMs;
+        r.p.yaw=scale*r.dx;r.p.pitch=scale*r.dy*(cfg.invert?-1:1);
+        apply(r,cfg,width,on);
         return r;
     }
 };
@@ -102,7 +153,7 @@ inline Time now(){LARGE_INTEGER t;QueryPerformanceCounter(&t);return us(t.QuadPa
 struct Link{
     HANDLE mutex{},mem{};Bus* b{};
     bool open(bool owner){
-        constexpr auto key=L"Local\\Scope02.Warp.4",lock=L"Local\\Scope02.Lock.4";
+        constexpr auto key=L"Local\\Scope02.Warp.5",lock=L"Local\\Scope02.Lock.5";
         mutex=owner?CreateMutexW(nullptr,FALSE,lock):OpenMutexW(SYNCHRONIZE|MUTEX_MODIFY_STATE,FALSE,lock);
         mem=owner?CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,sizeof(Bus),key):
                   OpenFileMappingW(FILE_MAP_ALL_ACCESS,FALSE,key);

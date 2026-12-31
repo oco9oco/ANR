@@ -68,6 +68,7 @@ struct Slot{
     Record rec{};
 };
 struct Chain{
+    Stabilizer filter;
     Device& v;VkDevice d;
     bool shared=false;
     VkSwapchainKHR sc;

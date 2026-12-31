@@ -2,7 +2,7 @@
 layout(location=0) in vec2 uv;
 layout(location=0) out vec4 result;
 layout(binding=0) uniform sampler2D src;
-layout(push_constant) uniform Projection{vec2 halfTan;float yaw;float pitch;} p;
+layout(push_constant) uniform Projection{vec2 halfTan;float yaw;float pitch;float cap;} p;
 void main(){
     vec3 dir=vec3((2.*uv-1.)*p.halfTan,1.);
     // Vulkan image coordinates, positive down. Inverse sample from the prior camera.
@@ -10,7 +10,14 @@ void main(){
     dir.yz=mat2(cs.y,-sn.y,sn.y,cs.y)*dir.yz;
     dir.xz=mat2(cs.x,-sn.x,sn.x,cs.x)*dir.xz;
     vec2 prev=0.5+0.5*dir.xy/(max(dir.z,0.05)*p.halfTan);
-    // Keep the immediate reticle region stable. HUD elsewhere is part of the source.
-    float weight=smoothstep(.009,.038,length((uv-.5)*vec2(p.halfTan.x/p.halfTan.y,1)));
-    result=textureLod(src,mix(uv,prev,weight),0.);
+    // Bound displacement in display pixels, including at a wide FoV.
+    vec2 size=vec2(textureSize(src,0));
+    vec2 delta=(prev-uv)*size;
+    delta*=p.cap*inversesqrt(p.cap*p.cap+dot(delta,delta));
+    // Fully stable center with a wide, smooth transition. Feather the
+    // perimeter to zero so the outermost HUD and image edges remain still.
+    float radius=length((uv-.5)*size)/size.y;
+    vec2 border=min(uv,1.-uv);
+    float blend=smoothstep(.08,.30,radius)*smoothstep(.0,.10,min(border.x,border.y));
+    result=textureLod(src,uv+delta*(blend/size),0.);
 }

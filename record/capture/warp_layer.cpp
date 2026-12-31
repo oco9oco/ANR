@@ -245,8 +245,8 @@ VKAPI_ATTR VkResult VKAPI_CALL present(VkQueue q,const VkPresentInfoKHR* src){
     b->status=active?Running:Inactive;
     s.rec=Record{};s.rec.config=b->config;meta.reason=Running;s.rec.queue=meta;
     s.rec.width=c.size.width;s.rec.height=c.size.height;
-    s.rec.input=b->mouse.read(t,b->config,float(c.size.width)/c.size.height);
     s.rec.applied=active&&b->config.enabled;
+    s.rec.input=c.filter.read(b->mouse,t,b->config,c.size.width,c.size.height,s.rec.applied!=0);
     linkBus.drop();
     if(!active)return pass(Inactive);
     VkResult r=c.submit(s,*src);
