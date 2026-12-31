@@ -1,0 +1,43 @@
+name: SR Scope Windows
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['record/capture/scope*', '.github/workflows/scope.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Vulkan development tools
+        shell: pwsh
+        run: |
+          $v = '1.4.309.0'
+          $file = Join-Path $env:RUNNER_TEMP 'sdk.exe'
+          curl.exe --retry 3 -fsSL "https://sdk.lunarg.com/sdk/download/$v/windows/VulkanSDK-$v-Installer.exe" -o $file
+          if ($LASTEXITCODE) { throw 'Vulkan SDK download failed' }
+          if ((Get-AuthenticodeSignature $file).Status -ne 'Valid') { throw 'Invalid SDK signature' }
+          $dest = "C:\VulkanSDK\$v"
+          $p = Start-Process $file -ArgumentList "--root $dest --accept-licenses --default-answer --confirm-command install" -Wait -PassThru
+          if ($p.ExitCode) { throw "SDK exit $($p.ExitCode)" }
+          "VULKAN_SDK=$dest" >> $env:GITHUB_ENV
+      - name: Test panel math, validate SPIR-V and compile x64
+        shell: cmd
+        run: call record\capture\scope_build.cmd
+      - name: Bundle viewer and provider
+        shell: pwsh
+        run: |
+          cd record/capture
+          Copy-Item SCOPE.md out/
+          'start "" "%~dp0Scope.exe" --demo' | Set-Content -Encoding ascii out/Demo.cmd
+          Get-FileHash out/*.dll,out/*.exe | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ANR-Scope-win64
+          path: record/capture/out/
+          if-no-files-found: error
