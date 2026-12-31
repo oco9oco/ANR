@@ -15,5 +15,5 @@ cl %opts% warp_probe.cpp user32.lib "%VULKAN_SDK%\Lib\vulkan-1.lib" /Foobj\probe
 copy /y scope_warp.json out\ || exit /b 1
 copy /y WARP.md out\ || exit /b 1
 echo @start "" "%%~dp0ScopeWarp.exe" "%%~dp0ScopeProbe.exe">out\TestWarp.cmd
-if defined GITHUB_ACTIONS powershell.exe -NoProfile -File warp_smoke.ps1
+if defined GITHUB_ACTIONS powershell.exe -NoProfile -File warp_smoke.ps1 || exit /b 1
 exit /b %errorlevel%

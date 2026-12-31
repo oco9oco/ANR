@@ -21,8 +21,10 @@ int main(int argc,char**){
         WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_VISIBLE,20,20,900,560,nullptr,nullptr,inst,nullptr);
     if(!w)return 4;
     SetForegroundWindow(w);
+    printf("probe foreground=%d\n",GetForegroundWindow()==w);
     const char* ex[]={"VK_KHR_surface","VK_KHR_win32_surface"};
     VkInstanceCreateInfo ic{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    const char* layer="VK_LAYER_SCOPE_frame_warp"; if(test){ic.enabledLayerCount=1;ic.ppEnabledLayerNames=&layer;}
     ic.enabledExtensionCount=2;ic.ppEnabledExtensionNames=ex;
     VkInstance i;CHECK(vkCreateInstance(&ic,nullptr,&i));
     VkWin32SurfaceCreateInfoKHR wc{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
