@@ -1,0 +1,27 @@
+#version 450
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=0) uniform sampler2D colorIn;
+layout(binding=1) uniform sampler2D depthIn;
+layout(binding=2) uniform sampler2D motionIn;
+layout(std430,binding=3) writeonly buffer OutputData {float samples[];};
+layout(push_constant) uniform Crop {
+    ivec4 color;
+    ivec4 depth;
+    ivec4 motion;
+    vec2 scale;
+    ivec2 size;
+} pc;
+ivec2 atPixel(ivec4 rect,vec2 uv){
+    return rect.xy+min(ivec2(uv*vec2(rect.zw)),rect.zw-1);
+}
+void main(){
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+    if(any(greaterThanEqual(p,pc.size)))return;
+    vec2 uv=(vec2(p)+0.5)/vec2(pc.size);
+    vec3 c=texelFetch(colorIn,atPixel(pc.color,uv),0).rgb;
+    float z=texelFetch(depthIn,atPixel(pc.depth,uv),0).r;
+    vec2 mv=texelFetch(motionIn,atPixel(pc.motion,uv),0).xy*pc.scale;
+    int i=(p.y*pc.size.x+p.x)*6;
+    samples[i]=c.r;samples[i+1]=c.g;samples[i+2]=c.b;
+    samples[i+3]=z;samples[i+4]=mv.x;samples[i+5]=mv.y;
+}
