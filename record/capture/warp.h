@@ -48,7 +48,23 @@ struct History{
         return r;
     }
 };
+enum Status{Waiting,Running,Unsupported,NoGraphics,InitFailed,SubmitFailed,Inactive,Busy,Multiple,Released,UnknownQueue,MissingWait,QueueChanged};
+enum Route{Direct,Bridge,Bypass};
+struct QueueInfo {
+    int family=-1,work=-1;
+    unsigned flags=0,known=0,waits=0;
+    Route route=Bypass;
+    Status reason=Waiting;
+};
+inline Status chooseQueue(QueueInfo& q,bool shared,bool spare,int graphicsFamily){
+    if(q.family<0)return UnknownQueue;
+    if(q.flags&1u){q.work=q.family;q.route=Direct;return Running;}
+    if(!shared||!spare)return NoGraphics;
+    if(!q.waits)return MissingWait;
+    q.work=graphicsFamily;q.route=Bridge;return Running;
+}
 struct Record{
+    QueueInfo queue;
     Result input;
     Config config;
     double gpuMs=-1,readyMs=-1,uncertainty=-1;
@@ -59,7 +75,7 @@ struct Record{
         return t&&readyMs>=0?readyMs+(input.t-t)*.001:-1;
     }
 };
-enum Status{Waiting,Running,Unsupported,NoGraphics,InitFailed,SubmitFailed,Inactive,Busy,Multiple,Released};
+
 struct Bus{
     Time heartbeat;
     uint32_t pid,status,head;
@@ -86,7 +102,7 @@ inline Time now(){LARGE_INTEGER t;QueryPerformanceCounter(&t);return us(t.QuadPa
 struct Link{
     HANDLE mutex{},mem{};Bus* b{};
     bool open(bool owner){
-        constexpr auto key=L"Local\\Scope02.Warp.3",lock=L"Local\\Scope02.Lock.3";
+        constexpr auto key=L"Local\\Scope02.Warp.4",lock=L"Local\\Scope02.Lock.4";
         mutex=owner?CreateMutexW(nullptr,FALSE,lock):OpenMutexW(SYNCHRONIZE|MUTEX_MODIFY_STATE,FALSE,lock);
         mem=owner?CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,sizeof(Bus),key):
                   OpenFileMappingW(FILE_MAP_ALL_ACCESS,FALSE,key);

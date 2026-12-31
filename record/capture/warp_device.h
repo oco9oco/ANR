@@ -29,6 +29,9 @@ struct Device{
     VkPhysicalDeviceMemoryProperties memory{};
     std::vector<VkQueueFamilyProperties> families;
     std::map<VkQueue,uint32_t> queues;
+    VkQueue reserve{};
+    unsigned reserveFamily=UINT32_MAX;
+    std::vector<uint32_t> requested;
     float period{};
     bool calibrated=false;
     Time lastCal=0,host=0;
@@ -66,6 +69,7 @@ struct Slot{
 };
 struct Chain{
     Device& v;VkDevice d;
+    bool shared=false;
     VkSwapchainKHR sc;
     VkExtent2D size;
     VkFormat fmt;

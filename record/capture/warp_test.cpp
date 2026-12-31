@@ -2,6 +2,17 @@
 #include <cassert>
 using namespace warp;
 int main(){
+    QueueInfo q;
+    assert(chooseQueue(q,true,true,0)==UnknownQueue);
+    q.family=2;q.flags=6;
+    assert(chooseQueue(q,true,false,0)==NoGraphics);
+    assert(chooseQueue(q,false,true,0)==NoGraphics);
+    assert(chooseQueue(q,true,true,0)==MissingWait);
+    q.waits=1;
+    assert(chooseQueue(q,true,true,0)==Running&&q.work==0&&q.route==Bridge);
+    q=QueueInfo{};q.family=1;q.flags=7;
+    assert(chooseQueue(q,false,false,-1)==Running&&q.work==1&&q.route==Direct);
+    puts("PASS queue lookup, direct graphics, graphics bridge and bypass guards");
     History h; Config c;
     for(int i=0;i<2000;i++)h.add({1000000+i*1000,1,-2});
     auto r=h.read(2999500,c,16.f/9);

@@ -27,6 +27,38 @@ try {
     if(!$p.WaitForExit(30000)){$p.Kill();throw 'Probe timeout'}
     Write-Host "ScopeProbe exit code $($p.ExitCode)"
     if ($p.ExitCode -ne 0) {throw 'Win32 Vulkan swapchain probe failed'}
+    # Exercise a second launcher while the real controller is still open.
+    $controller = Start-Process .\ScopeWarp.exe -PassThru
+    $probe = $null
+    function Invoke-SecondScope([string]$mode) {
+        $start = @{ FilePath = '.\ScopeWarp.exe'; PassThru = $true }
+        if($mode){ $start.ArgumentList = $mode }
+        $second = Start-Process @start
+        $handle = $second.Handle
+        if(!$second.WaitForExit(10000)){ $second.Kill(); throw "Second launch blocked $mode" }
+        if($second.ExitCode -ne 0){ throw "Second launch failed $mode code $($second.ExitCode)" }
+    }
+    try {
+        if(!$controller.WaitForInputIdle(10000)){ throw 'Controller did not initialize' }
+        Invoke-SecondScope ''
+        Invoke-SecondScope '--demo'
+        $exe=(Resolve-Path .\ScopeProbe.exe).Path
+        for($attempt=0;$attempt -lt 40;$attempt++){
+            $probe=Get-Process ScopeProbe -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $exe} | Select-Object -First 1
+            if($probe -and $probe.MainWindowHandle -ne 0){break}
+            Start-Sleep -Milliseconds 150
+        }
+        if(!$probe -or $probe.MainWindowHandle -eq 0 -or $controller.HasExited){ throw 'Reused controller did not launch the grid' }
+        Start-Sleep -Milliseconds 900
+        Invoke-SecondScope '--demo'
+        Start-Sleep -Milliseconds 400
+        $live=@(Get-Process ScopeProbe -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $exe})
+        if($live.Count -ne 1 -or $probe.HasExited){throw 'Expected one original grid process'}
+        Write-Host 'PASS controller reuse, bare relaunch, launch via second process, duplicate grid suppression'
+    } finally {
+        if($probe -and !$probe.HasExited){$null=$probe.CloseMainWindow();if(!$probe.WaitForExit(3000)){$probe.Kill()}}
+        if(!$controller.HasExited){$null=$controller.CloseMainWindow();if(!$controller.WaitForExit(3000)){$controller.Kill()}}
+    }
 } finally {
     Remove-ItemProperty "$base\Drivers" -Name $icd -ErrorAction SilentlyContinue
     Remove-ItemProperty "$base\ExplicitLayers" -Name $layer -ErrorAction SilentlyContinue

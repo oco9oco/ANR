@@ -15,7 +15,11 @@ Link channel;
 Config cfg;
 DWORD game=0;
 unsigned status=Waiting,head=0,dropped=0;
-Stats stats[2];
+Stats stats[2],bypassed;
+const char* labels[]={"WAITING FOR GAME","LIVE","UNSUPPORTED SWAPCHAIN","NO SPARE QUEUE","PIPELINE INIT FAILED","SUBMIT FAILED","GAME NOT FOCUSED","SLOT BUSY","MULTIPLE SWAPCHAINS","SWAPCHAIN RELEASED","QUEUE NOT MAPPED","NO WAIT SEMAPHORE","QUEUE CHANGED"};
+const char* reason(unsigned s){return s<=QueueChanged?labels[s]:"UNKNOWN";}
+const char* pathName(Route r){return r==Direct?"DIRECT":r==Bridge?"BRIDGE":"FPS ONLY";}
+unsigned skipped=0;
 Record prev;
 Time changed=0;
 std::deque<Time> recent;
@@ -29,7 +33,7 @@ bool foreground(){
     return pid&&pid==game;
 }
 void reset(){
-    stats[0]=stats[1]=Stats{};dropped=0;
+    stats[0]=stats[1]=bypassed=Stats{};dropped=skipped=0;prev=Record{};
     cfg.epoch++;changed=now();recent.clear();
 }
 void save(){
@@ -55,7 +59,7 @@ void start(){
     logPath=dir/name;
     writeError=_wfopen_s(&csv,logPath.c_str(),L"wb")!=0;
     if(!csv)return;
-    fprintf(csv,"qpc_us,warp,accepted,interval_ms,gpu_pass_ms,submit_sample_to_gpu_end_ms,estimated_input_age_at_gpu_end_ms,clock_deviation_ms,dx,dy,yaw_rad,pitch_rad,width,height,hfov,counts360,window_ms,cap_deg,invert_y,epoch\n");
+    fprintf(csv,"qpc_us,warp,accepted,interval_ms,gpu_pass_ms,submit_sample_to_gpu_end_ms,estimated_input_age_at_gpu_end_ms,clock_deviation_ms,dx,dy,yaw_rad,pitch_rad,width,height,hfov,counts360,window_ms,cap_deg,invert_y,epoch,requested,route,reason,present_family,work_family,queue_flags,mapped_count,wait_count\n");
     recording=true;reset();
 }
 void stop(){
@@ -65,14 +69,14 @@ void stop(){
     auto summary=logPath;summary.replace_extension(L".summary.csv");
     FILE* out=nullptr;
     if(_wfopen_s(&out,summary.c_str(),L"wb")){writeError=true;return;}
-    fprintf(out,"mode,intervals,seconds,fps,mean_frame_ms,worst_frame_ms,gpu_pass_ms,ready_ms,estimated_age_ms,age_samples,ring_overflow\n");
+    fprintf(out,"mode,intervals,seconds,fps,mean_frame_ms,worst_frame_ms,gpu_pass_ms,ready_ms,estimated_age_ms,age_samples,ring_overflow,bypass_frames,bypass_fps\n");
     for(int i=0;i<2;i++){
         auto& s=stats[i];
         fprintf(out,"%s,%u,%.3f,%.2f,%.3f,%.3f,",i?"ON":"OFF",s.frames,s.elapsed/1000,s.fps(),s.frames?s.elapsed/s.frames:0,s.worst);
         if(s.g)fprintf(out,"%.4f",s.gpu/s.g);fputc(',',out);
         if(s.r)fprintf(out,"%.4f",s.ready/s.r);fputc(',',out);
         if(s.a)fprintf(out,"%.4f",s.age/s.a);
-        fprintf(out,",%u,%u\n",s.a,dropped);
+        fprintf(out,",%u,%u,%u,%.3f\n",s.a,dropped,skipped,bypassed.fps());
     }
     fclose(out);
 }
@@ -80,11 +84,15 @@ void process(const Record& r){
     if(r.config.epoch!=cfg.epoch||r.input.t<changed)return;
     double dt=(r.input.t-prev.input.t)*.001;
     if(dt<=0)return;
-    if(dt>500||prev.applied!=r.applied)recent.clear();
+    bool continuous=prev.input.t&&dt<500&&prev.queue.route==r.queue.route&&
+        prev.queue.reason==r.queue.reason&&prev.config.epoch==r.config.epoch&&
+        prev.width==r.width&&prev.height==r.height&&prev.applied==r.applied;
+    if(!continuous){recent.clear();dt=0;}
+    bool bypass=r.queue.route==Bypass;
+    if(bypass&&!frozen){skipped++;if(continuous)bypassed.add(r,dt);}
     recent.push_back(r.input.t);
     while(recent.size()>1&&r.input.t-recent.front()>1000000)recent.pop_front();
-    bool good=r.input.t-changed>=1000000&&dt<500&&prev.config.epoch==r.config.epoch&&prev.applied==r.applied&&
-        r.width==prev.width&&r.height==prev.height;
+    bool good=continuous&&!bypass&&r.input.t-changed>=1000000;
     if(good&&!frozen)stats[r.applied?1:0].add(r,dt);
     if(csv){
         fprintf(csv,"%lld,%d,%d,%.4f,",r.input.t,r.applied,int(good),dt);
@@ -92,9 +100,11 @@ void process(const Record& r){
             if(x>=0)fprintf(csv,"%.5f",x);fputc(',',csv);
         }
         auto& c=r.config;
-        fprintf(csv,"%d,%d,%.6f,%.6f,%u,%u,%.2f,%.1f,%.2f,%.2f,%d,%d\n",r.input.dx,r.input.dy,
+        fprintf(csv,"%d,%d,%.6f,%.6f,%u,%u,%.2f,%.1f,%.2f,%.2f,%d,%d",r.input.dx,r.input.dy,
             r.applied?r.input.p.yaw:0,r.applied?r.input.p.pitch:0,r.width,r.height,c.hfov,c.counts360,
             c.windowMs,c.limitDeg,c.invert,c.epoch);
+        auto& q=r.queue;
+        fprintf(csv,",%d,%s,%s,%d,%d,%u,%u,%u\n",c.enabled,pathName(q.route),reason(q.reason),q.family,q.work,q.flags,q.known,q.waits);
     }
     prev=r;
 }
@@ -161,14 +171,18 @@ void paint(HWND w){
         auto font=CreateFontW(-size,0,0,0,500,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Consolas");
         auto old=SelectObject(dc,font);SetTextColor(dc,c);TextOutA(dc,x,y,text,lstrlenA(text));SelectObject(dc,old);DeleteObject(font);
     };
-    const char* labels[]={"WAITING FOR GAME","LIVE","UNSUPPORTED SWAPCHAIN","NO GRAPHICS QUEUE","PIPELINE INIT FAILED","SUBMIT FAILED","GAME NOT FOCUSED","SLOT BUSY","MULTIPLE SWAPCHAINS","SWAPCHAIN RELEASED"};
     bool fresh=now()-prev.input.t<800000&&prev.config.epoch==cfg.epoch;
     char tmp[256];
-    sprintf_s(tmp,"SCOPE  0.2.2 /   FRAME WARP      %s     %s",status==Running&&!fresh?"WAITING FOR FRAMES":labels[std::min(status,9u)],recording?"REC":frozen?"SAVED":"MONITOR");
+    sprintf_s(tmp,"SCOPE  0.2.3 /   FRAME WARP      %s     %s",status==Running&&!fresh?"WAITING FOR FRAMES":reason(status),recording?"REC":frozen?"SAVED":"MONITOR");
     line(24,19,18,aqua,tmp);
     double fps=recent.size()>1&&recent.back()>recent.front()?(recent.size()-1)*1e6/(recent.back()-recent.front()):0;
-    sprintf_s(tmp,"%s    %5.1f FPS   %ux%u",fresh?(prev.applied?"ON ":"OFF"):(cfg.enabled?"ON ?":"OFF?"),fresh?fps:0,prev.width,prev.height);
+    sprintf_s(tmp,"%s    %5.1f FPS   %ux%u",fresh?(prev.queue.route==Bypass?"N/A":prev.applied?"ON ":"OFF"):(cfg.enabled?"ON ?":"OFF?"),fresh?fps:0,prev.width,prev.height);
     line(24,56,31,white,tmp);
+    if(fresh){
+        auto& q=prev.queue;
+        sprintf_s(tmp,"%s   Q %d > %d   flags 0x%X",pathName(q.route),q.family,q.work,q.flags);
+        line(460,66,16,q.route==Bypass?amber:aqua,tmp);
+    }
     line(24,112,16,muted,"MODE    SEC     FPS    FRAME    GPU PASS    READY   AGE EST.    SAMPLES");
     for(int i=0;i<2;i++){
         auto& s=stats[i];int y=145+i*52;
@@ -189,7 +203,9 @@ void paint(HWND w){
     line(24,355,16,muted,"Panel focus   Left/Right  Window    Up/Down  HFOV    I  Invert Y");
     if(cal)sprintf_s(tmp,"CALIBRATE   Turn exactly 360 degrees then F7    %lld counts",counts);
     else if(writeError)strcpy_s(tmp,"CSV write failed. Use a writable folder.");
+    else if(frozen&&stats[0].frames+stats[1].frames==0)sprintf_s(tmp,"No valid A/B data. %u bypass frames. See CSV reason column.",skipped);
     else if(frozen)strcpy_s(tmp,"Saved CSV and summary beside ScopeWarp.exe. F10 resumes monitoring.");
+    else if(fresh&&prev.queue.route==Bypass)sprintf_s(tmp,"Warp inactive. Present rate only. Mapped: %u  Waits: %u  Bypass: %u",prev.queue.known,prev.queue.waits,skipped);
     else sprintf_s(tmp,"Warmup 1 s after switch    Ring overflow %u    PID %lu",dropped,game);
     line(24,402,16,amber,tmp);
     BitBlt(screen,0,0,area.right,area.bottom,dc,0,0,SRCCOPY);
@@ -275,7 +291,7 @@ void failure(HWND w,const std::wstring& stage,DWORD code,const fs::path& p={}){
     auto text=stage+L"\n"+p.wstring()+L"\nWin32 "+std::to_wstring(code)+L"  "+msg;
     if(code==ERROR_ELEVATION_REQUIRED)text+=L"\nCheck compatibility settings. Run the game and Steam at normal privilege.";
     if(code==ERROR_FILE_NOT_FOUND||code==ERROR_PATH_NOT_FOUND)text+=L"\nExtract the entire ZIP to the same folder.";
-    MessageBoxW(w,text.c_str(),L"Scope 0.2.2",MB_ICONERROR);
+    MessageBoxW(w,text.c_str(),L"Scope 0.2.3",MB_ICONERROR);
 }
 bool selectGame(HWND w,Target& target){
     wchar_t file[32768]{};
@@ -291,7 +307,7 @@ bool selectGame(HWND w,Target& target){
     }
     fs::path p(file);
     if(!p.is_absolute()||_wcsicmp(p.filename().c_str(),L"DOOMTheDarkAges.exe")){
-        MessageBoxW(w,L"Only DOOMTheDarkAges.exe can be selected.",L"Scope 0.2.2",MB_ICONWARNING);
+        MessageBoxW(w,L"Only DOOMTheDarkAges.exe can be selected.",L"Scope 0.2.3",MB_ICONWARNING);
         return false;
     }
     target.exe=p;
@@ -329,7 +345,7 @@ bool launch(HWND w,PWSTR raw){
                 auto msg=target.exe.empty()?std::wstring(L"Could not parse the Steam executable path."):
                     L"File not found:\n"+target.exe.wstring();
                 msg+=L"\nSelect DOOMTheDarkAges.exe manually? Unrecognized launcher arguments will not be passed.";
-                if(MessageBoxW(w,msg.c_str(),L"Scope 0.2.2",MB_OKCANCEL|MB_ICONINFORMATION)!=IDOK)return false;
+                if(MessageBoxW(w,msg.c_str(),L"Scope 0.2.3",MB_OKCANCEL|MB_ICONINFORMATION)!=IDOK)return false;
             }
             if(!selectGame(w,target))return false;
         }
@@ -353,7 +369,7 @@ int reusePanel(PWSTR args){
         if(!panel)Sleep(25);
     }
     if(!panel){
-        MessageBoxW(nullptr,L"Scope is starting or closing. Retry in a moment.",L"Scope 0.2.2",MB_ICONINFORMATION);
+        MessageBoxW(nullptr,L"Scope is starting or closing. Retry in a moment.",L"Scope 0.2.3",MB_ICONINFORMATION);
         return 2;
     }
     auto focus=[panel](){
@@ -362,10 +378,15 @@ int reusePanel(PWSTR args){
         return 0;
     };
     if(trim(args).empty()||!IsWindowEnabled(panel))return focus();
+    wchar_t title[128]{};GetWindowTextW(panel,title,128);
+    if(!wcsstr(title,L"0.2.3")){
+        MessageBoxW(nullptr,L"Exit the old Scope version before using 0.2.3.",L"Scope",MB_ICONINFORMATION);
+        return focus();
+    }
     Link current;
     if(!current.open(false)||!current.take(200)){
         current.close();
-        MessageBoxW(nullptr,L"Controller connection failed. Check that both programs use the same Windows session and privileges.",L"Scope 0.2.2",MB_ICONWARNING);
+        MessageBoxW(nullptr,L"Controller connection failed. Check that both programs use the same Windows session and privileges.",L"Scope 0.2.3",MB_ICONWARNING);
         return 2;
     }
     DWORD pid=current.b->pid;
@@ -380,7 +401,7 @@ int reusePanel(PWSTR args){
             if(active){
                 if(!_wcsicmp(fs::path(path.substr(0,len)).filename().c_str(),L"ScopeProbe.exe")&&
                    trim(args)!=L"--demo")
-                    MessageBoxW(nullptr,L"Press Esc in the test grid, then start the game again. The Scope panel can stay open.",L"Scope 0.2.2",MB_ICONINFORMATION);
+                    MessageBoxW(nullptr,L"Press Esc in the test grid, then start the game again. The Scope panel can stay open.",L"Scope 0.2.3",MB_ICONINFORMATION);
                 return focus();
             }
         }
@@ -426,7 +447,7 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,PWSTR args,int){
     memset(channel.b,0,sizeof(Bus));channel.b->config=cfg;channel.b->heartbeat=now();channel.drop();
     WNDCLASSW wc{};wc.lpfnWndProc=wnd;wc.hInstance=app;wc.lpszClassName=L"ScopeControl02";
     wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);RegisterClassW(&wc);
-    auto w=CreateWindowW(wc.lpszClassName,L"Scope 0.2.2  /  Vulkan Frame Warp",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_VISIBLE,
+    auto w=CreateWindowW(wc.lpszClassName,L"Scope 0.2.3  /  Vulkan Frame Warp",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_VISIBLE,
         CW_USEDEFAULT,CW_USEDEFAULT,790,490,nullptr,nullptr,app,nullptr);
     RAWINPUTDEVICE mouse{1,2,RIDEV_INPUTSINK,w};
     if(!w||!RegisterRawInputDevices(&mouse,1,sizeof(mouse))||!SetTimer(w,1,16,nullptr))return 3;

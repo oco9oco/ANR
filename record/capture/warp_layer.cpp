@@ -82,8 +82,48 @@ VKAPI_ATTR VkResult VKAPI_CALL makeDevice(VkPhysicalDevice pd,const VkDeviceCrea
         info.ppEnabledExtensionNames=names.data();info.enabledExtensionCount=uint32_t(names.size());
     }
     v->calibrated=supported;
+    // If the application requests a non-graphics family, reserve a spare
+    // graphics queue. Never submit on a different application-owned queue.
+    std::vector<VkDeviceQueueCreateInfo> requests(ci->pQueueCreateInfos,ci->pQueueCreateInfos+ci->queueCreateInfoCount);
+    std::vector<float> priorities;
+    bool split=false;
+    for(auto& item:requests){
+        unsigned f=item.queueFamilyIndex;
+        if(f>=n||item.flags)continue;
+        v->requested.push_back(f);
+        if(!(v->families[f].queueFlags&VK_QUEUE_GRAPHICS_BIT))split=true;
+    }
+    unsigned extra=0;
+    if(split&&v->requested.size()==requests.size()){
+        for(auto& item:requests){
+            unsigned f=item.queueFamilyIndex;
+            auto cap=v->families[f];
+            if(!(cap.queueFlags&VK_QUEUE_GRAPHICS_BIT)||item.queueCount>=cap.queueCount)continue;
+            extra=item.queueCount;
+            priorities.assign(item.pQueuePriorities,item.pQueuePriorities+extra);
+            priorities.push_back(.5f);
+            item.queueCount++;item.pQueuePriorities=priorities.data();
+            v->reserveFamily=f;info.pQueueCreateInfos=requests.data();
+            break;
+        }
+    }
     VkResult r=create(pd,&info,a,out);if(r)return r;
     v->d=*out;v->load();
+    // Populate the map even if the application fetched its queue through
+    // an alternate loader path which did not call our GetDeviceQueue hook.
+    for(unsigned j=0;j<ci->queueCreateInfoCount;j++){
+        auto& item=ci->pQueueCreateInfos[j];
+        if(item.flags)continue;
+        for(unsigned k=0;k<item.queueCount;k++){
+            VkQueue queue{};
+            v->GetDeviceQueue(v->d,item.queueFamilyIndex,k,&queue);
+            if(queue)v->queues[queue]=item.queueFamilyIndex;
+        }
+    }
+    if(v->reserveFamily!=UINT32_MAX){
+        v->GetDeviceQueue(v->d,v->reserveFamily,extra,&v->reserve);
+        if(v->reserve&&v->attach&&v->attach(v->d,v->reserve)!=VK_SUCCESS)v->reserve=nullptr;
+    }
     devices[key(*out)]=std::move(v);
     return r;
 #undef GET
@@ -115,9 +155,24 @@ VKAPI_ATTR VkResult VKAPI_CALL makeChain(VkDevice d,const VkSwapchainCreateInfoK
         if(f&&!f(v.pd,ci->surface,&caps)&&(caps.supportedUsageFlags&wanted)==wanted)info.imageUsage|=wanted;
         else compatible=false;
     }
+    // A cross-family handoff requires shared images and a semaphore chain.
+    std::vector<unsigned> families;
+    if(compatible&&v.reserve){
+        families=v.requested;
+        if(ci->imageSharingMode==VK_SHARING_MODE_CONCURRENT)
+            families.insert(families.end(),ci->pQueueFamilyIndices,ci->pQueueFamilyIndices+ci->queueFamilyIndexCount);
+        std::sort(families.begin(),families.end());
+        families.erase(std::unique(families.begin(),families.end()),families.end());
+        if(families.size()>1){
+            info.imageSharingMode=VK_SHARING_MODE_CONCURRENT;
+            info.queueFamilyIndexCount=uint32_t(families.size());
+            info.pQueueFamilyIndices=families.data();
+        }
+    }
     auto r=v.CreateSwapchainKHR(d,&info,a,out);
     if(!r){
         auto chain=std::make_unique<Chain>(v,*out,info);
+        chain->shared=info.imageSharingMode==VK_SHARING_MODE_CONCURRENT&&v.reserve;
         if(!compatible)chain->status=Unsupported;
         chains[*out]=std::move(chain);
     }
@@ -131,23 +186,44 @@ VKAPI_ATTR void VKAPI_CALL dropChain(VkDevice d,VkSwapchainKHR sc,const VkAlloca
 VKAPI_ATTR VkResult VKAPI_CALL present(VkQueue q,const VkPresentInfoKHR* src){
     std::unique_lock lock(gate);
     auto& v=*devices.at(key(q));auto fn=v.QueuePresentKHR;
-    auto pass=[&](Status s){
-        state(s);lock.unlock();return fn(q,src);
+    if(!linkBus.b){lock.unlock();return fn(q,src);}
+    QueueInfo meta{};
+    meta.known=unsigned(v.queues.size());meta.waits=src->waitSemaphoreCount;
+    auto family=v.queues.find(q);
+    if(family!=v.queues.end()&&family->second<v.families.size()){
+        meta.family=int(family->second);
+        meta.flags=v.families[family->second].queueFlags;
+    }
+    VkExtent2D size{};
+    auto pass=[&](Status reason){
+        if(linkBus.take()){
+            auto b=linkBus.b;
+            b->status=reason;b->pid=GetCurrentProcessId();
+            if(reason!=Inactive&&reason!=Busy&&reason!=Multiple){
+                auto& rec=b->log[b->head%N];rec=Record{};
+                rec.config=b->config;rec.input.t=now();
+                rec.width=size.width;rec.height=size.height;
+                meta.reason=reason;meta.route=Bypass;meta.work=-1;rec.queue=meta;
+                ++b->head;
+            }
+            linkBus.drop();
+        }
+        lock.unlock();return fn(q,src);
     };
-    if(!linkBus.b)return pass(Inactive);
     if(src->swapchainCount!=1||src->waitSemaphoreCount>64)return pass(Multiple);
     auto it=chains.find(src->pSwapchains[0]);if(it==chains.end())return pass(Unsupported);
-    auto& c=*it->second;
+    auto& c=*it->second;size=c.size;
     if(c.status!=Waiting&&c.status!=Running)return pass(c.status);
-    auto family=v.queues.find(q);
-    if(family==v.queues.end()||!(v.families[family->second].queueFlags&VK_QUEUE_GRAPHICS_BIT))return pass(NoGraphics);
+    auto route=chooseQueue(meta,c.shared,v.reserve!=VK_NULL_HANDLE,int(v.reserveFamily));
+    if(route!=Running)return pass(route);
+    auto work=meta.route==Bridge?v.reserve:q;
     if(c.status==Waiting){
         c.status=InitFailed;
-        if(!c.init(q,family->second))return pass(c.status);
+        if(!c.init(work,unsigned(meta.work)))return pass(c.status);
         c.status=Running;
     }
     unsigned index=src->pImageIndices[0];
-    if(q!=c.owner||index>=c.slots.size())return pass(Unsupported);
+    if(work!=c.owner||index>=c.slots.size())return pass(QueueChanged);
     v.calibrate(now());
     // Drain in submission order. No CPU queue waits on the render path.
     for(;;){
@@ -167,7 +243,7 @@ VKAPI_ATTR VkResult VKAPI_CALL present(VkQueue q,const VkPresentInfoKHR* src){
     b->pid=GetCurrentProcessId();
     bool active=pid==b->pid&&t-b->heartbeat<1500000;
     b->status=active?Running:Inactive;
-    s.rec=Record{};s.rec.config=b->config;
+    s.rec=Record{};s.rec.config=b->config;meta.reason=Running;s.rec.queue=meta;
     s.rec.width=c.size.width;s.rec.height=c.size.height;
     s.rec.input=b->mouse.read(t,b->config,float(c.size.width)/c.size.height);
     s.rec.applied=active&&b->config.enabled;
