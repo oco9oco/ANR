@@ -1,6 +1,13 @@
-# Scope 0.2 · Frame Warp 실험판
+# Scope 0.2.1 · Frame Warp 실험판
 
 Windows x64, Vulkan, Steam판 DOOM The Dark Ages의 오프라인 싱글 플레이를 위한 회전 재투영 실험이다. NVIDIA Reflex 2 SDK나 프레임 생성 기능은 사용하지 않는다. 0.1의 Scope.exe, scope_vk.dll, Demo.cmd는 별도 도구다. 이 실험에는 OptiScaler나 DLSS가 필요 없다.
+
+## 0.2.1 실행 오류 수정
+
+- 먼저 ZIP 전체를 풀고 TestWarp.cmd를 실행한다. 같은 폴더의 ScopeProbe.exe가 자동 선택된다.
+- Steam에서 자동 경로를 읽지 못하면 직접 선택 창으로 넘어간다. Steam 라이브러리 → 게임 관리 → 로컬 파일 보기에서 확인한 DOOMTheDarkAges.exe를 선택한다.
+- 시작 옵션을 `"C:\Scope02\ScopeWarp.exe" --pick`으로 설정하면 매번 직접 선택한다. Steam을 켜 둔 상태에서 PickGame.cmd로도 선택할 수 있다. 수동 모드는 Steam의 추가 실행 인수를 받지 않으며 게임이 Steam을 통해 재시작하면 레이어가 적용되지 않을 수 있다.
+- CreateProcessW 오류는 Windows 오류 번호와 경로가 표시된다. 다시 문제가 생기면 오류창에서 Ctrl+C로 내용을 복사할 수 있다.
 
 ## 시작
 

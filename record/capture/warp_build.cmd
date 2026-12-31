@@ -14,6 +14,13 @@ cl %opts% warp_control.cpp user32.lib gdi32.lib shell32.lib /Foobj\control.obj /
 cl %opts% warp_probe.cpp user32.lib "%VULKAN_SDK%\Lib\vulkan-1.lib" /Foobj\probe.obj /Feout\ScopeProbe.exe || exit /b 1
 copy /y scope_warp.json out\ || exit /b 1
 copy /y WARP.md out\ || exit /b 1
-echo @start "" "%%~dp0ScopeWarp.exe" "%%~dp0ScopeProbe.exe">out\TestWarp.cmd
+echo @start "" "%%~dp0ScopeWarp.exe" --demo>out\TestWarp.cmd
+echo @start "" "%%~dp0ScopeWarp.exe" --pick>out\PickGame.cmd
+if not exist "obj\Steam Library" mkdir "obj\Steam Library"
+copy /y out\ScopeWarp.exe "obj\Steam Library\ScopeProbe.exe" || exit /b 1
+copy /y out\ScopeWarp.exe "obj\Steam Library\ScopeWarp.exe" || exit /b 1
+start "" /wait "obj\Steam Library\ScopeWarp.exe" --launch-checks
+if errorlevel 1 exit /b 1
+echo PASS Scope launcher paths, quoting, child start and argument forwarding
 if defined GITHUB_ACTIONS powershell.exe -NoProfile -File warp_smoke.ps1 || exit /b 1
 exit /b %errorlevel%
