@@ -1,0 +1,11 @@
+{
+  "file_format_version": "1.2.0",
+  "layer": {
+    "name": "VK_LAYER_SCOPE_meter",
+    "type": "GLOBAL",
+    "library_path": ".\\scope_meter.dll",
+    "api_version": "1.3.0",
+    "implementation_version": "2",
+    "description": "Scope Meter 0.3 - passive timing and memory budget"
+  }
+}

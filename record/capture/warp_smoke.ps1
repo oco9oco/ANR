@@ -8,6 +8,7 @@ $manifest=@{file_format_version='1.0.0'; ICD=@{library_path=$driver.FullName;api
 $manifest|ConvertTo-Json|Set-Content -Encoding ascii obj\probe_icd.json
 $icd=(Resolve-Path obj\probe_icd.json).Path
 $layer=(Resolve-Path out\scope_warp.json).Path
+$meterLayer=(Resolve-Path out\scope_meter.json).Path
 $base="HKLM:\SOFTWARE\Khronos\Vulkan"
 $env:VK_LOADER_DEBUG='error,warn,driver,layer'
 $env:VK_DRIVER_FILES=$icd
@@ -21,12 +22,23 @@ try {
     }
     New-ItemProperty "$base\Drivers" -Name $icd -Value 0 -PropertyType DWord | Out-Null
     New-ItemProperty "$base\ExplicitLayers" -Name $layer -Value 0 -PropertyType DWord | Out-Null
+    New-ItemProperty "$base\ExplicitLayers" -Name $meterLayer -Value 0 -PropertyType DWord | Out-Null
     Write-Host "Smoke driver $($driver.FullName)"
     $p=Start-Process .\ScopeProbe.exe -ArgumentList '--test' -PassThru -NoNewWindow
     $handle=$p.Handle
     if(!$p.WaitForExit(30000)){$p.Kill();throw 'Probe timeout'}
     Write-Host "ScopeProbe exit code $($p.ExitCode)"
     if ($p.ExitCode -ne 0) {throw 'Win32 Vulkan swapchain probe failed'}
+    $m=Start-Process .\ScopeMeter.exe -ArgumentList '--test' -PassThru
+    $handle=$m.Handle
+    if(!$m.WaitForExit(20000)){$m.Kill();throw 'Meter timeout'}
+    if($m.ExitCode -ne 0){ throw "Meter test failed with code $($m.ExitCode)" }
+    $log=Get-ChildItem Meter-*.csv | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    $rows=@(Import-Csv -LiteralPath $log.FullName)
+    $valid=@($rows | Where-Object {$_.valid -eq 1 -and $_.interval_ms -gt 0 -and $_.acquire_cpu_ms -ne '' -and $_.trace_calls -eq '0' -and $_.ring_lost -eq '0'})
+    if($valid.Count -lt 15){throw 'Meter missing frame, acquire or trace columns'}
+    Write-Host "PASS Meter Vulkan and CSV rows $($rows.Count) valid $($valid.Count)"
+    Remove-Item -LiteralPath $log.FullName
     # Exercise a second launcher while the real controller is still open.
     $controller = Start-Process .\ScopeWarp.exe -PassThru
     $probe = $null
@@ -60,6 +72,7 @@ try {
         if(!$controller.HasExited){$null=$controller.CloseMainWindow();if(!$controller.WaitForExit(3000)){$controller.Kill()}}
     }
 } finally {
+    Remove-ItemProperty "$base\ExplicitLayers" -Name $meterLayer -ErrorAction SilentlyContinue
     Remove-ItemProperty "$base\Drivers" -Name $icd -ErrorAction SilentlyContinue
     Remove-ItemProperty "$base\ExplicitLayers" -Name $layer -ErrorAction SilentlyContinue
     Pop-Location

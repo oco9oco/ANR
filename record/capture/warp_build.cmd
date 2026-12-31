@@ -22,5 +22,14 @@ copy /y out\ScopeWarp.exe "obj\Steam Library\ScopeWarp.exe" || exit /b 1
 start "" /wait "obj\Steam Library\ScopeWarp.exe" --launch-checks
 if errorlevel 1 exit /b 1
 echo PASS Scope launcher paths, quoting, child start and argument forwarding
+cl %opts% meter_test.cpp /Foobj\mt.obj /Feobj\mt.exe || exit /b 1
+obj\mt.exe || exit /b 1
+cl %opts% /LD meter_layer.cpp user32.lib /Foobj\meter.obj /Feout\scope_meter.dll /link /IMPLIB:obj\meter.lib || exit /b 1
+cl %opts% meter_control.cpp user32.lib gdi32.lib /Foobj\mc.obj /Feout\ScopeMeter.exe /link /SUBSYSTEM:WINDOWS || exit /b 1
+copy /y scope_meter.json out\ || exit /b 1
+copy /y METER.md out\ || exit /b 1
+echo @start "" "%%~dp0ScopeMeter.exe" --demo>out\TestMeter.cmd
+echo @start "" "%%~dp0ScopeMeter.exe" --pick>out\PickMeter.cmd
+echo @start "" "%%~dp0ScopeMeter.exe" --check>out\CheckRTX.cmd
 if defined GITHUB_ACTIONS powershell.exe -NoProfile -File warp_smoke.ps1 || exit /b 1
 exit /b %errorlevel%

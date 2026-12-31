@@ -6,9 +6,10 @@
 #include <vector>
 #include "warp.h"
 #define CHECK(call) do{VkResult r=(call);if(r!=VK_SUCCESS){printf("%s = %d\n",#call,r);return 2;}}while(0)
-int main(int argc,char**){
+int main(int argc,char** argv){
     using namespace warp;
-    bool test=argc>1;
+    bool meterTest=argc>1&&!strcmp(argv[1],"--meter-test");
+    bool test=argc>1&&!meterTest;
     Link l;
     if(test){
         if(!l.open(true)||!l.take(100))return 3;
@@ -26,7 +27,7 @@ int main(int argc,char**){
     printf("probe foreground=%d\n",GetForegroundWindow()==w);
     const char* ex[]={"VK_KHR_surface","VK_KHR_win32_surface"};
     VkInstanceCreateInfo ic{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
-    const char* layer="VK_LAYER_SCOPE_frame_warp"; if(test){ic.enabledLayerCount=1;ic.ppEnabledLayerNames=&layer;}
+    const char* layer=meterTest?"VK_LAYER_SCOPE_meter":"VK_LAYER_SCOPE_frame_warp"; if(test||meterTest){ic.enabledLayerCount=1;ic.ppEnabledLayerNames=&layer;}
     ic.enabledExtensionCount=2;ic.ppEnabledExtensionNames=ex;
     VkInstance i;CHECK(vkCreateInstance(&ic,nullptr,&i));
     VkWin32SurfaceCreateInfoKHR wc{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
@@ -82,7 +83,7 @@ int main(int argc,char**){
     VkCommandBuffer cb;CHECK(vkAllocateCommandBuffers(d,&ai,&cb));
     VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};VkSemaphore acq,done;
     CHECK(vkCreateSemaphore(d,&si,nullptr,&acq));CHECK(vkCreateSemaphore(d,&si,nullptr,&done));
-    for(int f=0;!test||f<32;f++){
+    for(int f=0;(!test&&!meterTest)||f<32;f++){
         MSG msg;while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}
         if(!IsWindow(w)||(GetAsyncKeyState(VK_ESCAPE)&0x8000))break;
         uint32_t ix;CHECK(vkAcquireNextImageKHR(d,sc,UINT64_MAX,acq,VK_NULL_HANDLE,&ix));
