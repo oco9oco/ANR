@@ -164,7 +164,7 @@ void paint(HWND w){
     const char* labels[]={"WAITING FOR GAME","LIVE","UNSUPPORTED SWAPCHAIN","NO GRAPHICS QUEUE","PIPELINE INIT FAILED","SUBMIT FAILED","GAME NOT FOCUSED","SLOT BUSY","MULTIPLE SWAPCHAINS","SWAPCHAIN RELEASED"};
     bool fresh=now()-prev.input.t<800000&&prev.config.epoch==cfg.epoch;
     char tmp[256];
-    sprintf_s(tmp,"SCOPE  0.2.1 /   FRAME WARP      %s     %s",status==Running&&!fresh?"WAITING FOR FRAMES":labels[std::min(status,9u)],recording?"REC":frozen?"SAVED":"MONITOR");
+    sprintf_s(tmp,"SCOPE  0.2.2 /   FRAME WARP      %s     %s",status==Running&&!fresh?"WAITING FOR FRAMES":labels[std::min(status,9u)],recording?"REC":frozen?"SAVED":"MONITOR");
     line(24,19,18,aqua,tmp);
     double fps=recent.size()>1&&recent.back()>recent.front()?(recent.size()-1)*1e6/(recent.back()-recent.front()):0;
     sprintf_s(tmp,"%s    %5.1f FPS   %ux%u",fresh?(prev.applied?"ON ":"OFF"):(cfg.enabled?"ON ?":"OFF?"),fresh?fps:0,prev.width,prev.height);
@@ -275,7 +275,7 @@ void failure(HWND w,const std::wstring& stage,DWORD code,const fs::path& p={}){
     auto text=stage+L"\n"+p.wstring()+L"\nWin32 "+std::to_wstring(code)+L"  "+msg;
     if(code==ERROR_ELEVATION_REQUIRED)text+=L"\nCheck compatibility settings. Run the game and Steam at normal privilege.";
     if(code==ERROR_FILE_NOT_FOUND||code==ERROR_PATH_NOT_FOUND)text+=L"\nExtract the entire ZIP to the same folder.";
-    MessageBoxW(w,text.c_str(),L"Scope 0.2.1",MB_ICONERROR);
+    MessageBoxW(w,text.c_str(),L"Scope 0.2.2",MB_ICONERROR);
 }
 bool selectGame(HWND w,Target& target){
     wchar_t file[32768]{};
@@ -291,7 +291,7 @@ bool selectGame(HWND w,Target& target){
     }
     fs::path p(file);
     if(!p.is_absolute()||_wcsicmp(p.filename().c_str(),L"DOOMTheDarkAges.exe")){
-        MessageBoxW(w,L"Only DOOMTheDarkAges.exe can be selected.",L"Scope 0.2.1",MB_ICONWARNING);
+        MessageBoxW(w,L"Only DOOMTheDarkAges.exe can be selected.",L"Scope 0.2.2",MB_ICONWARNING);
         return false;
     }
     target.exe=p;
@@ -329,7 +329,7 @@ bool launch(HWND w,PWSTR raw){
                 auto msg=target.exe.empty()?std::wstring(L"Could not parse the Steam executable path."):
                     L"File not found:\n"+target.exe.wstring();
                 msg+=L"\nSelect DOOMTheDarkAges.exe manually? Unrecognized launcher arguments will not be passed.";
-                if(MessageBoxW(w,msg.c_str(),L"Scope 0.2.1",MB_OKCANCEL|MB_ICONINFORMATION)!=IDOK)return false;
+                if(MessageBoxW(w,msg.c_str(),L"Scope 0.2.2",MB_OKCANCEL|MB_ICONINFORMATION)!=IDOK)return false;
             }
             if(!selectGame(w,target))return false;
         }
@@ -343,6 +343,51 @@ bool launch(HWND w,PWSTR raw){
         if(!SetEnvironmentVariableW(key,val.c_str())){failure(w,key,GetLastError());return false;}
     }
     return spawn(w,target);
+}
+// Reuse the existing controller and its mapping. A Steam relaunch may
+// have the real game command even when the first launcher is still open.
+int reusePanel(PWSTR args){
+    HWND panel=nullptr;
+    for(int tries=0;tries<60&&!panel;tries++){
+        panel=FindWindowW(L"ScopeControl02",nullptr);
+        if(!panel)Sleep(25);
+    }
+    if(!panel){
+        MessageBoxW(nullptr,L"Scope is starting or closing. Retry in a moment.",L"Scope 0.2.2",MB_ICONINFORMATION);
+        return 2;
+    }
+    auto focus=[panel](){
+        if(IsIconic(panel))ShowWindowAsync(panel,SW_RESTORE);
+        SetForegroundWindow(GetLastActivePopup(panel));
+        return 0;
+    };
+    if(trim(args).empty()||!IsWindowEnabled(panel))return focus();
+    Link current;
+    if(!current.open(false)||!current.take(200)){
+        current.close();
+        MessageBoxW(nullptr,L"Controller connection failed. Check that both programs use the same Windows session and privileges.",L"Scope 0.2.2",MB_ICONWARNING);
+        return 2;
+    }
+    DWORD pid=current.b->pid;
+    current.drop();current.close();
+    if(pid){
+        HANDLE child=OpenProcess(SYNCHRONIZE|PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+        if(child){
+            std::wstring path(32768,L'\0');DWORD len=DWORD(path.size());
+            bool active=WaitForSingleObject(child,0)==WAIT_TIMEOUT&&
+                QueryFullProcessImageNameW(child,0,path.data(),&len)&&allowed(fs::path(path.substr(0,len)));
+            CloseHandle(child);
+            if(active){
+                if(!_wcsicmp(fs::path(path.substr(0,len)).filename().c_str(),L"ScopeProbe.exe")&&
+                   trim(args)!=L"--demo")
+                    MessageBoxW(nullptr,L"Press Esc in the test grid, then start the game again. The Scope panel can stay open.",L"Scope 0.2.2",MB_ICONINFORMATION);
+                return focus();
+            }
+        }
+    }
+    // Launch from this process, not by passing untrusted commands into
+    // the existing panel. The same executable allowlist applies.
+    return launch(nullptr,args)?0:4;
 }
 // CI uses the same path resolution and CreateProcessW code with a temporary
 // test copy of this launcher. No game binaries or Steam credentials required.
@@ -370,13 +415,18 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,PWSTR args,int){
     if(!wcscmp(args,L"--launch-checks"))return launchChecks();
     if(!wcscmp(args,L"--check-child \"two words\""))return 0;
     auto single=CreateMutexW(nullptr,FALSE,L"Local\\Scope02.Launch");
-    if(!single||GetLastError()==ERROR_ALREADY_EXISTS){MessageBoxW(nullptr,L"Close the previous ScopeWarp window first.",L"Scope",0);return 1;}
+    DWORD singleError=GetLastError();
+    if(!single){failure(nullptr,L"CreateMutexW failed",singleError);return 1;}
+    if(singleError==ERROR_ALREADY_EXISTS){
+        CloseHandle(single);
+        return reusePanel(args);
+    }
     configPath=dir/L"ScopeWarp.ini";readSettings();
     if(!channel.open(true)||!channel.take(100))return 2;
     memset(channel.b,0,sizeof(Bus));channel.b->config=cfg;channel.b->heartbeat=now();channel.drop();
     WNDCLASSW wc{};wc.lpfnWndProc=wnd;wc.hInstance=app;wc.lpszClassName=L"ScopeControl02";
     wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);RegisterClassW(&wc);
-    auto w=CreateWindowW(wc.lpszClassName,L"Scope 0.2.1  /  Vulkan Frame Warp",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_VISIBLE,
+    auto w=CreateWindowW(wc.lpszClassName,L"Scope 0.2.2  /  Vulkan Frame Warp",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_VISIBLE,
         CW_USEDEFAULT,CW_USEDEFAULT,790,490,nullptr,nullptr,app,nullptr);
     RAWINPUTDEVICE mouse{1,2,RIDEV_INPUTSINK,w};
     if(!w||!RegisterRawInputDevices(&mouse,1,sizeof(mouse))||!SetTimer(w,1,16,nullptr))return 3;
