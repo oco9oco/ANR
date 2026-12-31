@@ -24,6 +24,7 @@ for %%H in (nvsdk_ngx_defs.h nvsdk_ngx_defs_vk.h nvsdk_ngx_params.h) do (
 powershell.exe -NoProfile -Command "$b=[IO.File]::ReadAllBytes('obj/scope.spv'); $words=for($i=0;$i -lt $b.Length;$i+=4){[BitConverter]::ToUInt32($b,$i)}; [IO.File]::WriteAllText('obj/scope_spv.inc','{'+($words -join ',')+'}')" || goto bad
 cl %opts% /LD /Iobj /I.. /I"%VULKAN_SDK%\Include" scope_vk.cpp /Foobj\vk.obj /Feout\scope_vk.dll "%VULKAN_SDK%\Lib\vulkan-1.lib" /link /IMPLIB:obj\scope_vk.lib || goto bad
 dumpbin /exports out\scope_vk.dll | findstr NVSDK_NGX_VULKAN || goto bad
+call warp_build.cmd || goto bad
 echo Ready in %CD%\out
 popd
 exit /b 0

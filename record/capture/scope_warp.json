@@ -1,0 +1,11 @@
+{
+  "file_format_version": "1.2.0",
+  "layer": {
+    "name": "VK_LAYER_SCOPE_frame_warp",
+    "type": "GLOBAL",
+    "library_path": ".\\scope_warp.dll",
+    "api_version": "1.3.0",
+    "implementation_version": "2",
+    "description": "Scope 0.2 - opt-in rotation warp and present timing"
+  }
+}
